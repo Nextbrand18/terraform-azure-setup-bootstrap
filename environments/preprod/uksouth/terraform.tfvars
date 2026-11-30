@@ -2,13 +2,11 @@ environment = "preprod"
 region      = "uksouth"
 
 resource_groups = {
-  app = {
-    name     = "rg-app-preprod-uksouth"
+  "rg-app-preprod-uksouth" = {
     location = "uksouth"
     tags     = { Workload = "app" }
   }
-  monitoring = {
-    name     = "rg-monitoring-preprod-uksouth"
+  "rg-monitoring-preprod-uksouth" = {
     location = "uksouth"
     tags     = { Workload = "monitoring" }
   }
@@ -16,9 +14,9 @@ resource_groups = {
 
 vnets = {
   app = {
-    name              = "vnet-app-preprod-uksouth"
-    resource_group_key = "app"
-    address_space     = ["10.30.0.0/16"]
+    name               = "vnet-app-preprod-uksouth"
+    resource_group_key = "rg-app-preprod-uksouth"
+    address_space      = ["10.30.0.0/16"]
     subnets = {
       workload = {
         address_prefixes  = ["10.30.1.0/24"]
@@ -31,7 +29,7 @@ vnets = {
 linux_vms = {
   app01 = {
     name                 = "vm-app-preprod-uksouth-01"
-    resource_group_key   = "app"
+    resource_group_key   = "rg-app-preprod-uksouth"
     vnet_key             = "app"
     subnet_key           = "workload"
     size                 = "Standard_D2s_v5"

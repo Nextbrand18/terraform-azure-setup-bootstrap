@@ -2,13 +2,11 @@ environment = "prod"
 region      = "eastus"
 
 resource_groups = {
-  app = {
-    name     = "rg-app-prod-eastus"
+  "rg-app-prod-eastus" = {
     location = "eastus"
     tags     = { Workload = "app" }
   }
-  monitoring = {
-    name     = "rg-monitoring-prod-eastus"
+  "rg-monitoring-prod-eastus" = {
     location = "eastus"
     tags     = { Workload = "monitoring" }
   }
@@ -16,9 +14,9 @@ resource_groups = {
 
 vnets = {
   app = {
-    name              = "vnet-app-prod-eastus"
-    resource_group_key = "app"
-    address_space     = ["10.50.0.0/16"]
+    name               = "vnet-app-prod-eastus"
+    resource_group_key = "rg-app-prod-eastus"
+    address_space      = ["10.50.0.0/16"]
     subnets = {
       workload = {
         address_prefixes  = ["10.50.1.0/24"]
@@ -31,7 +29,7 @@ vnets = {
 linux_vms = {
   app01 = {
     name                 = "vm-app-prod-eastus-01"
-    resource_group_key   = "app"
+    resource_group_key   = "rg-app-prod-eastus"
     vnet_key             = "app"
     subnet_key           = "workload"
     size                 = "Standard_D2s_v5"
