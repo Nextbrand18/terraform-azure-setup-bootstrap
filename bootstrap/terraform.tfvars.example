@@ -1,31 +1,17 @@
-location = "uksouth"
-state_resource_group_name = "rg-tfstate-platform"
-state_storage_account_name = "sttfstateunique123"
-
-workload_resource_groups = {
-  dev_uksouth = {
-    name     = "rg-app-dev-uksouth"
-    location = "uksouth"
-    tags     = { Environment = "dev", Region = "uksouth" }
-  }
-  preprod_uksouth = {
-    name     = "rg-app-preprod-uksouth"
-    location = "uksouth"
-    tags     = { Environment = "preprod", Region = "uksouth" }
-  }
-  prod_uksouth = {
-    name     = "rg-app-prod-uksouth"
-    location = "uksouth"
-    tags     = { Environment = "prod", Region = "uksouth" }
-  }
-  prod_eastus = {
-    name     = "rg-app-prod-eastus"
-    location = "eastus"
-    tags     = { Environment = "prod", Region = "eastus" }
-  }
-}
+# This is the location of the CENTRAL STATE STORAGE ACCOUNT only.
+# It does not restrict where workload resources can be deployed.
+location                     = "uksouth"
+state_resource_group_name    = "rg-tfstate-platform"
+state_storage_account_name   = "sttfstateREPLACEUNIQUE"
+container_name               = "tfstate"
+replication_type             = "ZRS"
+soft_delete_days             = 30
+enable_resource_lock         = true
+public_network_access_enabled = true
 
 tags = {
-  ManagedBy = "Terraform"
-  Owner     = "Platform"
+  ManagedBy   = "Terraform"
+  Purpose     = "Terraform remote state"
+  Owner       = "Platform"
+  Environment = "platform"
 }

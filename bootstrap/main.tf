@@ -1,43 +1,13 @@
-resource "azurerm_resource_group" "state" {
-  name = var.state_resource_group_name
-  location = var.location
-  tags = var.tags
-}
-resource "azurerm_storage_account" "state" {
-  name = var.state_storage_account_name
-  resource_group_name = azurerm_resource_group.state.name
-  location = azurerm_resource_group.state.location
-  account_tier = "Standard"
-  account_replication_type = "ZRS"
-  account_kind = "StorageV2"
-  min_tls_version = "TLS1_2"
-  https_traffic_only_enabled = true
-  allow_nested_items_to_be_public = false
-  shared_access_key_enabled = false
-  default_to_oauth_authentication = true
-  public_network_access_enabled = true
-  infrastructure_encryption_enabled = true
-  blob_properties {
-    versioning_enabled = true
-    delete_retention_policy { days = 30 }
-    container_delete_retention_policy { days = 30 }
-  }
-  tags = var.tags
-}
-resource "azurerm_storage_container" "state" {
-  name = "tfstate"
-  storage_account_id = azurerm_storage_account.state.id
-  container_access_type = "private"
-}
-resource "azurerm_management_lock" "state" {
-  name = "protect-terraform-state"
-  scope = azurerm_storage_account.state.id
-  lock_level = "CanNotDelete"
-  notes = "Protects Terraform state storage."
-}
-resource "azurerm_resource_group" "workload" {
-  for_each = var.workload_resource_groups
-  name = each.value.name
-  location = each.value.location
-  tags = merge(var.tags, each.value.tags)
+module "backend" {
+  source = "../modules/azurerm-backend"
+
+  resource_group_name          = var.state_resource_group_name
+  location                     = var.location
+  storage_account_name         = var.state_storage_account_name
+  container_name               = var.container_name
+  replication_type             = var.replication_type
+  soft_delete_days             = var.soft_delete_days
+  enable_resource_lock         = var.enable_resource_lock
+  public_network_access_enabled = var.public_network_access_enabled
+  tags                         = var.tags
 }
