@@ -1,0 +1,104 @@
+# ==============================================================================
+# GITHUB ACTIONS WORKFLOW: TERRAFORM WORKLOAD DEPLOYMENT (AZURE)
+# ==============================================================================
+# Manually triggered workflow allowing operators to select:
+#   1. Target Region (`uksouth`, `eastus`)
+#   2. Target Environment (`dev`, `prod`)
+#   3. Terraform Action (`plan`, `apply`, `destroy`)
+#
+# Prerequisites:
+#   - Create GitHub Environments named `dev` and `prod` (configure approvals on `prod`).
+#   - Set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` inside
+#     each GitHub Environment (`dev` and `prod`).
+
+name: "Terraform Workload Deploy (Azure)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Target Azure Region"
+        required: true
+        type: choice
+        default: "uksouth"
+        options:
+          - uksouth
+          - eastus
+      environment:
+        description: "Target Environment (maps to Azure Subscription & GitHub Environment)"
+        required: true
+        type: choice
+        default: "dev"
+        options:
+          - dev
+          - prod
+      terraform_action:
+        description: "Terraform command to execute"
+        required: true
+        type: choice
+        default: "plan"
+        options:
+          - plan
+          - apply
+          - destroy
+
+permissions:
+  id-token: write # Required for GitHub OIDC token generation
+  contents: read
+
+jobs:
+  deploy:
+    name: "${{ inputs.region }} / ${{ inputs.environment }} (${{ inputs.terraform_action }})"
+    runs-on: ubuntu-latest
+    # Binds to the GitHub Environment (`dev` or `prod`) so OIDC subject claim
+    # (`environment:dev` / `environment:prod`) matches Entra ID Federated Credential
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Environment Config Exists
+        run: |
+          CONFIG_DIR="../environments/${{ inputs.region }}/${{ inputs.environment }}"
+          if [ ! -f "$CONFIG_DIR/backend.hcl" ] || [ ! -f "$CONFIG_DIR/terraform.tfvars" ]; then
+            echo "::error::Missing backend.hcl or terraform.tfvars in $CONFIG_DIR"
+            exit 1
+          fi
+
+      - name: Azure Login via OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Init (Partial Backend Config)
+        run: |
+          terraform init -reconfigure             -backend-config="../environments/${{ inputs.region }}/${{ inputs.environment }}/backend.hcl"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        if: inputs.terraform_action == 'plan'
+        run: |
+          terraform plan             -var-file="../environments/${{ inputs.region }}/${{ inputs.environment }}/terraform.tfvars"             -out=tfplan
+
+      - name: Terraform Apply
+        if: inputs.terraform_action == 'apply'
+        run: |
+          terraform apply -auto-approve             -var-file="../environments/${{ inputs.region }}/${{ inputs.environment }}/terraform.tfvars"
+
+      - name: Terraform Destroy
+        if: inputs.terraform_action == 'destroy'
+        run: |
+          terraform destroy -auto-approve             -var-file="../environments/${{ inputs.region }}/${{ inputs.environment }}/terraform.tfvars"

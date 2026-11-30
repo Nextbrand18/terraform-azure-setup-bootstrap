@@ -1,0 +1,72 @@
+# ==============================================================================
+# GITHUB ACTIONS WORKFLOW: TERRAFORM BOOTSTRAP (AZURE)
+# ==============================================================================
+# Manually triggered workflow to provision or update regional/environment
+# Terraform state Storage Accounts and Entra ID OIDC credentials.
+#
+# Prerequisites:
+#   - Create a GitHub Environment named `bootstrap` (add required reviewers).
+#   - Configure GitHub Secrets/Variables in the `bootstrap` environment:
+#       AZURE_CLIENT_ID       (from `terraform output github_oidc_client_ids`)
+#       AZURE_TENANT_ID       (from `terraform output tenant_id`)
+#       AZURE_SUBSCRIPTION_ID (Management Subscription ID)
+
+name: "Terraform Bootstrap (Azure)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      terraform_action:
+        description: "Terraform action to execute on the bootstrap layer"
+        required: true
+        type: choice
+        default: "plan"
+        options:
+          - plan
+          - apply
+
+permissions:
+  id-token: write # Required for GitHub OIDC token generation
+  contents: read
+
+jobs:
+  bootstrap:
+    name: "Bootstrap (${{ github.event.inputs.terraform_action }})"
+    runs-on: ubuntu-latest
+    environment: bootstrap
+    defaults:
+      run:
+        working-directory: bootstrap
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login via OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        if: github.event.inputs.terraform_action == 'plan'
+        run: terraform plan -var-file="terraform.tfvars" -out=tfplan
+
+      - name: Terraform Apply
+        if: github.event.inputs.terraform_action == 'apply'
+        run: terraform apply -auto-approve -var-file="terraform.tfvars"
