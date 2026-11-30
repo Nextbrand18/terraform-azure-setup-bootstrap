@@ -4,6 +4,7 @@
 *.tfplan
 crash.log
 *.tfvars.local
+/bootstrap/terraform.tfvars
 override.tf
 override.tf.json
 .vscode/
