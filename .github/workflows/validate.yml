@@ -1,0 +1,32 @@
+name: Terraform validation
+on:
+  pull_request:
+    branches: [main]
+    paths: ['**/*.tf', '**/*.tfvars', '**/*.hcl', '.github/workflows/**']
+  push:
+    branches: [main]
+    paths: ['**/*.tf', '**/*.tfvars', '**/*.hcl', '.github/workflows/**']
+permissions:
+  contents: read
+concurrency:
+  group: tf-validate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - run: terraform fmt -check -recursive
+      - working-directory: terraform
+        run: terraform init -backend=false -input=false && terraform validate
+      - working-directory: bootstrap
+        run: terraform init -backend=false -input=false && terraform validate
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --init && tflint --recursive
+      - uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: .
+          framework: terraform

@@ -1,73 +1,43 @@
-# ==============================================================================
-# BOOTSTRAP BACKEND FACTORY (AZURE)
-# ==============================================================================
-# Calls the reusable `modules/azurerm-backend` module to create:
-#   1. Central Management Storage Account (holds bootstrap's own state file).
-#   2. Isolated Storage Accounts per Region/Environment inside their respective
-#      Azure Subscriptions (dev, prod, etc.).
-#
-# Note on Storage Account Naming:
-#   Azure Storage Account names must be 3-24 characters, lowercase letters and
-#   numbers ONLY (no hyphens). Format: st<org_prefix>tf<region_short><env>01
-#   Example: stacmetfuksdev01 (16 chars)
-
-# 1. Central Management Backend (Self-Hosting Bootstrap State)
-module "management_backend" {
-  source = "../modules/azurerm-backend"
-
-  resource_group_name  = "rg-tfstate-mgmt-${var.management_region_short}-01"
-  storage_account_name = "st${var.org_prefix}tf${var.management_region_short}mgmt01"
-  location             = var.management_location
-  replication_type     = "ZRS"
-  soft_delete_days     = 30
-  enable_resource_lock = true
-
-  tags = merge(var.default_tags, {
-    Environment = "management"
-    Region      = var.management_location
-  })
+resource "azurerm_resource_group" "state" {
+  name = var.state_resource_group_name
+  location = var.location
+  tags = var.tags
 }
-
-# 2. Development Subscription Backends (Filtered from var.backends)
-module "dev_backends" {
-  source   = "../modules/azurerm-backend"
-  for_each = { for k, v in var.backends : k => v if v.environment == "dev" }
-
-  providers = {
-    azurerm = azurerm.dev
+resource "azurerm_storage_account" "state" {
+  name = var.state_storage_account_name
+  resource_group_name = azurerm_resource_group.state.name
+  location = azurerm_resource_group.state.location
+  account_tier = "Standard"
+  account_replication_type = "ZRS"
+  account_kind = "StorageV2"
+  min_tls_version = "TLS1_2"
+  https_traffic_only_enabled = true
+  allow_nested_items_to_be_public = false
+  shared_access_key_enabled = false
+  default_to_oauth_authentication = true
+  public_network_access_enabled = true
+  infrastructure_encryption_enabled = true
+  blob_properties {
+    versioning_enabled = true
+    delete_retention_policy { days = 30 }
+    container_delete_retention_policy { days = 30 }
   }
-
-  resource_group_name  = "rg-tfstate-${each.value.environment}-${each.value.region_short}-01"
-  storage_account_name = "st${var.org_prefix}tf${each.value.region_short}${each.value.environment}01"
-  location             = each.value.location
-  replication_type     = each.value.replication_type
-  soft_delete_days     = each.value.soft_delete_days
-  enable_resource_lock = each.value.enable_resource_lock
-
-  tags = merge(var.default_tags, {
-    Environment = each.value.environment
-    Region      = each.value.location
-  })
+  tags = var.tags
 }
-
-# 3. Production Subscription Backends (Filtered from var.backends)
-module "prod_backends" {
-  source   = "../modules/azurerm-backend"
-  for_each = { for k, v in var.backends : k => v if v.environment == "prod" }
-
-  providers = {
-    azurerm = azurerm.prod
-  }
-
-  resource_group_name  = "rg-tfstate-${each.value.environment}-${each.value.region_short}-01"
-  storage_account_name = "st${var.org_prefix}tf${each.value.region_short}${each.value.environment}01"
-  location             = each.value.location
-  replication_type     = each.value.replication_type
-  soft_delete_days     = each.value.soft_delete_days
-  enable_resource_lock = each.value.enable_resource_lock
-
-  tags = merge(var.default_tags, {
-    Environment = each.value.environment
-    Region      = each.value.location
-  })
+resource "azurerm_storage_container" "state" {
+  name = "tfstate"
+  storage_account_id = azurerm_storage_account.state.id
+  container_access_type = "private"
+}
+resource "azurerm_management_lock" "state" {
+  name = "protect-terraform-state"
+  scope = azurerm_storage_account.state.id
+  lock_level = "CanNotDelete"
+  notes = "Protects Terraform state storage."
+}
+resource "azurerm_resource_group" "workload" {
+  for_each = var.workload_resource_groups
+  name = each.value.name
+  location = each.value.location
+  tags = merge(var.tags, each.value.tags)
 }

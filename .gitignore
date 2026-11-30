@@ -1,0 +1,11 @@
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.tfvars.local
+override.tf
+override.tf.json
+.vscode/
+.idea/
+.DS_Store

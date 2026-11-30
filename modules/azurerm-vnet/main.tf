@@ -1,75 +1,53 @@
-# ==============================================================================
-# MODULE: AZURERM VIRTUAL NETWORK (VNET) - RESOURCES
-# ==============================================================================
-
-terraform {
-  required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = ">= 4.0"
-    }
-  }
-}
-
 resource "azurerm_virtual_network" "this" {
-  name                = var.name
+  name = var.name
+  location = var.location
   resource_group_name = var.resource_group_name
-  location            = var.location
-  address_space       = var.address_space
-  dns_servers         = length(var.dns_servers) > 0 ? var.dns_servers : null
-  tags                = var.tags
+  address_space = var.address_space
+  dns_servers = var.dns_servers
+  tags = var.tags
 }
-
 resource "azurerm_subnet" "this" {
   for_each = var.subnets
-
-  name                 = each.key
-  resource_group_name  = var.resource_group_name
+  name = each.key
+  resource_group_name = var.resource_group_name
   virtual_network_name = azurerm_virtual_network.this.name
-  address_prefixes     = each.value.address_prefixes
-  service_endpoints    = each.value.service_endpoints
-
+  address_prefixes = each.value.address_prefixes
+  service_endpoints = each.value.service_endpoints
+  private_endpoint_network_policies = each.value.private_endpoint_network_policies
   dynamic "delegation" {
-    for_each = each.value.delegation != null ? [each.value.delegation] : []
+    for_each = each.value.delegation == null ? [] : [each.value.delegation]
     content {
       name = delegation.value.name
       service_delegation {
-        name    = delegation.value.service_name
+        name = delegation.value.service_name
         actions = delegation.value.actions
       }
     }
   }
 }
-
-# Optional Public IP & NAT Gateway for deterministic outbound egress
-resource "azurerm_public_ip" "nat" {
-  count               = var.enable_nat_gateway ? 1 : 0
-  name                = "pip-nat-${var.name}"
-  location            = var.location
+resource "azurerm_network_security_group" "this" {
+  for_each = var.network_security_groups
+  name = each.value.name
+  location = var.location
   resource_group_name = var.resource_group_name
-  allocation_method   = "Static"
-  sku                 = "Standard"
-  tags                = var.tags
+  tags = var.tags
 }
-
-resource "azurerm_nat_gateway" "this" {
-  count               = var.enable_nat_gateway ? 1 : 0
-  name                = "nat-${var.name}"
-  location            = var.location
+resource "azurerm_network_security_rule" "this" {
+  for_each = { for x in flatten([for nk, n in var.network_security_groups : [for rk, r in n.rules : { key = "${nk}.${rk}", nsg = nk, rule = r }]]) : x.key => x }
+  name = each.value.rule.name
+  priority = each.value.rule.priority
+  direction = each.value.rule.direction
+  access = each.value.rule.access
+  protocol = each.value.rule.protocol
+  source_port_range = each.value.rule.source_port_range
+  destination_port_range = each.value.rule.destination_port_range
+  source_address_prefix = each.value.rule.source_address_prefix
+  destination_address_prefix = each.value.rule.destination_address_prefix
   resource_group_name = var.resource_group_name
-  sku_name            = "Standard"
-  tags                = var.tags
+  network_security_group_name = azurerm_network_security_group.this[each.value.nsg].name
 }
-
-resource "azurerm_nat_gateway_public_ip_association" "this" {
-  count                = var.enable_nat_gateway ? 1 : 0
-  nat_gateway_id       = azurerm_nat_gateway.this[0].id
-  public_ip_address_id = azurerm_public_ip.nat[0].id
-}
-
-resource "azurerm_subnet_nat_gateway_association" "this" {
-  for_each = var.enable_nat_gateway ? { for k, v in var.subnets : k => v if v.attach_nat } : {}
-
-  subnet_id      = azurerm_subnet.this[each.key].id
-  nat_gateway_id = azurerm_nat_gateway.this[0].id
+resource "azurerm_subnet_network_security_group_association" "this" {
+  for_each = var.subnet_nsg_associations
+  subnet_id = azurerm_subnet.this[each.value.subnet].id
+  network_security_group_id = azurerm_network_security_group.this[each.value.nsg].id
 }
