@@ -81,8 +81,7 @@ jobs:
 
       - name: Initialise selected remote state
         working-directory: terraform
-        run: |
-          terraform init -input=false             -backend-config="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/backend.hcl"
+        run: terraform init -input=false -backend-config="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/backend.hcl"
 
       - name: Validate configuration
         working-directory: terraform
@@ -90,8 +89,7 @@ jobs:
 
       - name: Create execution plan
         working-directory: terraform
-        run: |
-          terraform plan -input=false -lock-timeout=5m             -var-file="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/terraform.tfvars"             -out=tfplan
+        run: terraform plan -input=false -lock-timeout=5m -var-file="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/terraform.tfvars" -out=tfplan
 
       - name: Apply the exact saved plan
         if: inputs.operation == 'apply'
