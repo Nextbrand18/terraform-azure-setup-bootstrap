@@ -1,0 +1,77 @@
+name: Bootstrap - maintain central state infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: GitHub Environment whose OIDC identity has state access
+        required: true
+        type: choice
+        options: [dev-uksouth, preprod-uksouth, prod-uksouth, prod-eastus]
+      state_resource_group_name:
+        description: Central state resource group
+        required: true
+        type: string
+      state_storage_account_name:
+        description: Central state storage account
+        required: true
+        type: string
+      state_subscription_id:
+        description: Subscription containing the state storage account
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: bootstrap-state-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ inputs.state_subscription_id }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ inputs.state_subscription_id }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: Configure remote bootstrap backend and apply reviewed changes
+        working-directory: bootstrap
+        env:
+          STATE_RG: ${{ inputs.state_resource_group_name }}
+          STORAGE: ${{ inputs.state_storage_account_name }}
+        run: |
+          set -euo pipefail
+          cat > backend.generated.tf <<'EOF'
+          terraform {
+            backend "azurerm" {
+              use_azuread_auth = true
+            }
+          }
+          EOF
+          terraform init -input=false \
+            -backend-config="resource_group_name=$STATE_RG" \
+            -backend-config="storage_account_name=$STORAGE" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=bootstrap/platform.tfstate"
+          terraform fmt -check
+          terraform validate
+          terraform plan -input=false -lock-timeout=5m -out=bootstrap.tfplan
+          terraform apply -input=false -lock-timeout=5m bootstrap.tfplan

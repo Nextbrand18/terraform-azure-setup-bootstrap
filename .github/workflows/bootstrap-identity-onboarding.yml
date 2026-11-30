@@ -1,0 +1,61 @@
+name: Bootstrap - verify environment identity and state access
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: GitHub Environment to verify
+        required: true
+        type: choice
+        options: [dev-uksouth, preprod-uksouth, prod-uksouth, prod-eastus]
+      state_resource_group_name:
+        description: Central state resource group
+        required: true
+        type: string
+      state_storage_account_name:
+        description: Central state storage account
+        required: true
+        type: string
+      state_subscription_id:
+        description: Subscription containing the central state storage account
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ inputs.state_subscription_id }}
+    steps:
+      - name: Check required environment configuration
+        run: |
+          set -euo pipefail
+          : "${ARM_CLIENT_ID:?Missing AZURE_CLIENT_ID}"
+          : "${ARM_TENANT_ID:?Missing AZURE_TENANT_ID}"
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ inputs.state_subscription_id }}
+      - name: Verify identity and read/write state-container permissions
+        env:
+          STATE_RG: ${{ inputs.state_resource_group_name }}
+          STORAGE: ${{ inputs.state_storage_account_name }}
+        run: |
+          set -euo pipefail
+          az account show --query '{subscription:id,tenant:tenantId,user:user.name}' --output table
+          az storage container show --name tfstate --account-name "$STORAGE" --auth-mode login >/dev/null
+          printf 'oidc-access-check\n' > /tmp/oidc-access-check.txt
+          az storage blob upload --account-name "$STORAGE" --container-name tfstate \
+            --name "access-checks/${{ inputs.target }}.txt" --file /tmp/oidc-access-check.txt \
+            --auth-mode login --overwrite true >/dev/null
+          az storage blob delete --account-name "$STORAGE" --container-name tfstate \
+            --name "access-checks/${{ inputs.target }}.txt" --auth-mode login
+          echo "OIDC login and Blob data-plane read/write/delete checks succeeded. No role assignments were created or changed."
