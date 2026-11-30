@@ -1,26 +1,85 @@
-# Terraform Azure Setup Bootstrap
+# Azure Terraform platform bootstrap
 
-Modular Terraform baseline for Azure workload resource groups, virtual networks and Linux VMs across multiple region/environment combinations.
+Terraform code for provisioning Azure resource groups, VNets, subnets and Linux VMs across environment/region combinations.
 
-## Security model
-- GitHub Actions authenticates with Azure through OIDC; no client secret.
-- Use one federated credential per GitHub Environment with subject `repo:<OWNER>/<REPO>:environment:<ENVIRONMENT_NAME>`.
-- Do not retain a branch-wide `ref:refs/heads/main` credential for production: it weakens the GitHub Environment approval boundary.
-- Configure required reviewers and deployment branch restrictions on `uksouth-prod` and `eastus-prod`.
-- Workload identities are separate per environment and receive only resource-group-scoped permissions. Keep role-assignment administration separate.
-- Bootstrap is a privileged, separately operated process. Routine workload deployment identities must not manage state storage or RBAC.
+## Environment layout
 
-## Layout
-- `bootstrap/`: state storage and workload resource groups.
-- `modules/`: backend, VNet and Linux VM modules.
-- `terraform/`: workload composition.
-- `environments/<region>/<environment>/`: backend and inputs.
-- `.github/workflows/`: validation and manual deployment.
+The environment configuration follows:
 
-## Bootstrap
-The bootstrap stack intentionally starts with local state because it creates the remote backend. Copy `bootstrap/terraform.tfvars.example` to `bootstrap/terraform.tfvars`, set real values, then run from a trusted administrator context:
+```text
+environments/
+├── dev/
+│   └── uksouth/
+│       ├── backend.hcl
+│       └── terraform.tfvars
+├── preprod/
+│   └── uksouth/
+│       ├── backend.hcl
+│       └── terraform.tfvars
+└── prod/
+    ├── uksouth/
+    │   ├── backend.hcl
+    │   └── terraform.tfvars
+    └── eastus/
+        ├── backend.hcl
+        └── terraform.tfvars
+```
+
+Each environment/region directory is an independent Terraform state. Add another region by creating a directory under the appropriate environment.
+
+## Configuration principles
+
+- Do not put `subscription_id` in any `.tfvars` file. The subscription is selected by the deployment identity/context using `ARM_SUBSCRIPTION_ID` or the Azure CLI context.
+- GitHub Actions uses the environment-scoped `AZURE_SUBSCRIPTION_ID` variable for `azure/login`; this is identity/deployment configuration, not Terraform workload input.
+- Resource groups are declared in the `resource_groups` map in each environment's `terraform.tfvars`. The map key is the stable logical reference used by dependent resources.
+- A VNet or VM selects its resource group using `resource_group_key`. Its Azure location and resource-group name are resolved from the created resource group. Do not repeat the location in VNet/VM definitions.
+- VNet and VM maps use stable logical keys so resources can refer to one another without hard-coded resource IDs.
+- Each environment/region has a unique backend state key.
+
+Example:
+
+```hcl
+resource_groups = {
+  application = {
+    name     = "rg-application-prod-uksouth"
+    location = "uksouth"
+  }
+}
+
+vnets = {
+  application = {
+    name               = "vnet-application-prod-uksouth"
+    resource_group_key = "application"
+    address_space      = ["10.40.0.0/16"]
+    subnets = {
+      workload = {
+        address_prefixes = ["10.40.1.0/24"]
+      }
+    }
+  }
+}
+
+linux_vms = {
+  app01 = {
+    name                 = "vm-app-prod-uksouth-01"
+    resource_group_key   = "application"
+    vnet_key             = "application"
+    subnet_key           = "workload"
+    admin_ssh_public_key = "REPLACE_WITH_PUBLIC_SSH_KEY"
+  }
+}
+```
+
+The VM obtains its location from `resource_groups.application.location` through the Terraform resource reference chain.
+
+## Bootstrap and authentication
+
+The bootstrap stack creates the remote state storage and the initial resource groups. It intentionally uses local state initially because it creates the remote backend itself. Set the target subscription in the execution context:
 
 ```bash
+export ARM_SUBSCRIPTION_ID="<target-subscription-guid>"
+az login
+az account set --subscription "$ARM_SUBSCRIPTION_ID"
 cd bootstrap
 terraform init
 terraform fmt -check
@@ -29,23 +88,32 @@ terraform plan
 terraform apply
 ```
 
-Migrate bootstrap state to a separately managed backend after creation if desired. Never make the backend depend on itself.
+For GitHub Actions, configure GitHub Environments named `dev-uksouth`, `preprod-uksouth`, `prod-uksouth`, and `prod-eastus`. Add `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID` as environment variables. Create a federated credential for each environment with subject:
 
-## GitHub configuration
-Create GitHub Environments named exactly `uksouth-dev`, `uksouth-prod`, and `eastus-prod`. Add environment variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`. Each client application must have only its matching environment federated credential.
+`repo:<OWNER>/<REPO>:environment:<GITHUB_ENVIRONMENT_NAME>`
 
-Grant each workload identity the minimum role at its pre-created environment resource-group scope. Contributor is a pragmatic starting point, but a reviewed custom role is preferable. Do not grant routine deployment identities subscription-wide Contributor or role-assignment permissions.
+Use protected deployment branches and required reviewers for production environments. Do not retain a branch-wide production federated credential.
 
-## State hardening
-The state account uses OAuth/Azure AD auth, shared-key access disabled, TLS 1.2+, blob versioning, soft delete and a management lock. Restrict storage network access using a private endpoint/private DNS or firewall allow-list after ensuring the runner has a supported network path. Add diagnostics, alerts and tested state recovery.
+The bootstrap process is privileged and separate from routine workload deployment. Do not grant routine deployment identities permission to create Entra applications, federated credentials, or role assignments. Scope workload permissions to the resource groups they manage; use a separately governed role-assignment process where needed.
 
-## Deploy
-Run Actions → Terraform deployment. Select environment and operation. The job uses that GitHub Environment; production reviewers must be configured in GitHub. The workflow plans and, only when selected, applies the exact saved plan in the same job.
+## State security
 
-## Production readiness
-- Generate and commit provider lock files for both roots using `terraform providers lock -platform=linux_amd64`.
-- Pin all third-party actions to reviewed full commit SHAs.
-- Add Azure Policy, management-group governance, diagnostics, Defender for Cloud, AMA/DCR/Log Analytics, backup, private endpoints, DNS, route tables and firewall integration to match the organisation's landing-zone design.
-- Validate in a non-production subscription before production apply.
+The state account uses Azure AD/OAuth authentication, disables shared-key access, enforces HTTPS/TLS 1.2+, enables blob versioning and soft delete, and has a deletion lock. Restrict network access after the GitHub runner has a supported private endpoint/private DNS or approved network path. Add storage diagnostics, alerting and tested state recovery.
 
-This repository is a workload bootstrap baseline, not a complete Azure Landing Zone. Connectivity, management groups, subscription vending, central monitoring, DNS, firewall and disaster recovery remain platform-level design concerns.
+## Workflows
+
+- `.github/workflows/validate.yml`: formatting, init/validate, TFLint and Checkov.
+- `.github/workflows/deploy.yml`: manual environment/region selection, OIDC login, plan and optional apply of the saved plan.
+
+The deployment workflow expects the selected GitHub Environment to contain the matching Azure identity variables. Configure the subscription assignment correctly for each environment/region.
+
+## Production readiness checklist
+
+- Generate and commit provider lock files for both Terraform roots: `terraform providers lock -platform=linux_amd64`.
+- Review/pin all third-party GitHub Actions to full commit SHAs.
+- Replace example SSH public keys and all example resource names.
+- Configure Azure Policy, management group governance, central connectivity, DNS, firewall, diagnostics, Defender for Cloud, AMA/DCR/Log Analytics, backup and private endpoints as required by your landing-zone architecture.
+- Run plan review in dev, then preprod, before production.
+- Confirm VM image versions, SKU availability, Trusted Launch and host encryption support in each selected region.
+
+This repository is a workload provisioning foundation, not a complete Azure Landing Zone. Management groups, subscription vending, hub connectivity, central DNS/firewall, platform monitoring and disaster recovery remain platform-level responsibilities.

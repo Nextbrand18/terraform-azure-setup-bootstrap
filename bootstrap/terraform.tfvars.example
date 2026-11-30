@@ -1,10 +1,31 @@
-subscription_id = "00000000-0000-0000-0000-000000000000"
 location = "uksouth"
 state_resource_group_name = "rg-tfstate-platform"
 state_storage_account_name = "sttfstateunique123"
+
 workload_resource_groups = {
-  uksouth-dev = { name = "rg-app-uksouth-dev", location = "uksouth", tags = { Environment = "dev" } }
-  uksouth-prod = { name = "rg-app-uksouth-prod", location = "uksouth", tags = { Environment = "prod" } }
-  eastus-prod = { name = "rg-app-eastus-prod", location = "eastus", tags = { Environment = "prod" } }
+  dev_uksouth = {
+    name     = "rg-app-dev-uksouth"
+    location = "uksouth"
+    tags     = { Environment = "dev", Region = "uksouth" }
+  }
+  preprod_uksouth = {
+    name     = "rg-app-preprod-uksouth"
+    location = "uksouth"
+    tags     = { Environment = "preprod", Region = "uksouth" }
+  }
+  prod_uksouth = {
+    name     = "rg-app-prod-uksouth"
+    location = "uksouth"
+    tags     = { Environment = "prod", Region = "uksouth" }
+  }
+  prod_eastus = {
+    name     = "rg-app-prod-eastus"
+    location = "eastus"
+    tags     = { Environment = "prod", Region = "eastus" }
+  }
 }
-tags = { ManagedBy = "Terraform", Owner = "Platform", Environment = "shared" }
+
+tags = {
+  ManagedBy = "Terraform"
+  Owner     = "Platform"
+}
