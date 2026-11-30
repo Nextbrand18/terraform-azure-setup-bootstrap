@@ -1,0 +1,120 @@
+name: Bootstrap - create central Terraform state backend
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: GitHub Environment whose existing OIDC identity will be used
+        required: true
+        type: choice
+        options: [dev-uksouth, preprod-uksouth, prod-uksouth, prod-eastus]
+      state_resource_group_name:
+        description: New state resource group name (must not already exist)
+        required: true
+        type: string
+      state_storage_account_name:
+        description: Globally unique 3-24 lowercase alphanumeric storage account name
+        required: true
+        type: string
+      state_location:
+        description: Azure region for the central state account
+        required: true
+        default: uksouth
+        type: string
+      replication_type:
+        description: Storage replication SKU
+        required: true
+        default: ZRS
+        type: choice
+        options: [LRS, ZRS, GRS, RAGRS, GZRS, RAGZRS]
+      state_subscription_id:
+        description: Subscription containing the central state resource group
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: bootstrap-state-backend
+  cancel-in-progress: false
+
+jobs:
+  create-backend:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_USE_AZUREAD: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ inputs.state_subscription_id }}
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Validate inputs and identity configuration
+        shell: bash
+        env:
+          STATE_RG: ${{ inputs.state_resource_group_name }}
+          STORAGE: ${{ inputs.state_storage_account_name }}
+        run: |
+          set -euo pipefail
+          : "${ARM_CLIENT_ID:?Set AZURE_CLIENT_ID in the selected GitHub Environment}"
+          : "${ARM_TENANT_ID:?Set AZURE_TENANT_ID in the selected GitHub Environment}"
+          [[ "$STORAGE" =~ ^[a-z0-9]{3,24}$ ]] || { echo "Invalid storage account name."; exit 1; }
+          [[ "$STATE_RG" =~ ^[A-Za-z0-9._()-]{1,90}$ ]] || { echo "Invalid resource group name."; exit 1; }
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ inputs.state_subscription_id }}
+      - name: Refuse to overwrite an existing backend
+        shell: bash
+        env:
+          STATE_RG: ${{ inputs.state_resource_group_name }}
+          STORAGE: ${{ inputs.state_storage_account_name }}
+        run: |
+          set -euo pipefail
+          if az group exists --name "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" | grep -qi true; then
+            echo "::error::The state resource group already exists. This workflow is a one-time first-run bootstrap and will not import or overwrite existing infrastructure."
+            exit 1
+          fi
+          if az storage account show --name "$STORAGE" --resource-group "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1; then
+            echo "::error::The storage account already exists. Stop and assess/import it rather than creating a new local state."
+            exit 1
+          fi
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+      - name: Create backend using temporary local state
+        working-directory: bootstrap
+        env:
+          STATE_RG: ${{ inputs.state_resource_group_name }}
+          STORAGE: ${{ inputs.state_storage_account_name }}
+          LOCATION: ${{ inputs.state_location }}
+          REPLICATION: ${{ inputs.replication_type }}
+        run: |
+          set -euo pipefail
+          terraform init -input=false
+          terraform fmt -check
+          terraform validate
+          terraform plan -input=false -out=bootstrap.tfplan \
+            -var="state_resource_group_name=$STATE_RG" \
+            -var="state_storage_account_name=$STORAGE" \
+            -var="location=$LOCATION" \
+            -var="replication_type=$REPLICATION"
+          terraform apply -input=false bootstrap.tfplan
+          terraform output
+          test -f terraform.tfstate
+      - name: Upload temporary bootstrap state for one-time migration
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-local-state-${{ github.run_id }}
+          path: |
+            bootstrap/terraform.tfstate
+            bootstrap/terraform.tfstate.backup
+          if-no-files-found: error
+          retention-days: 1

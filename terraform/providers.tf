@@ -1,10 +1,3 @@
-# ==============================================================================
-# WORKLOAD ROOT MODULE - PROVIDERS CONFIGURATION (AZURE)
-# ==============================================================================
-# Dynamically targets the Azure Subscription ID supplied by the environment's
-# `terraform.tfvars` file. The `subscription_id` guardrail prevents deploying
-# dev configurations into a prod subscription by mistake.
-
 terraform {
   required_version = ">= 1.9.0"
 
@@ -18,5 +11,6 @@ terraform {
 
 provider "azurerm" {
   features {}
-  subscription_id = var.subscription_id
+  # Authentication and subscription are supplied by Azure CLI locally or
+  # OIDC environment variables in GitHub Actions. Do not hard-code credentials.
 }

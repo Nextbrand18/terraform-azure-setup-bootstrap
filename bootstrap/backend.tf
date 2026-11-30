@@ -1,26 +1,15 @@
-# ==============================================================================
-# BOOTSTRAP SELF-HOSTED REMOTE BACKEND (AZURE BLOB STORAGE)
-# ==============================================================================
-# PHASE 1 (Day 1 Initial Run):
-#   Keep the `backend "azurerm"` block below commented out. Run `terraform init`
-#   and `terraform apply` locally so Terraform creates the Management Storage
-#   Account and all workload Storage Accounts using a temporary local state file.
+# The first-run GitHub workflow deliberately uses local state because the
+# central Storage Account and resource group do not exist yet.
 #
-# PHASE 2 (State Migration):
-#   Uncomment the `backend "azurerm"` block below, update the storage_account_name
-#   to match your newly created management storage account, and run:
-#     terraform init -migrate-state
-#   Terraform will upload your local state into Azure Blob Storage and delete
-#   the local copy. Azure Blob Storage provides native state locking via leases.
-
-/*
-terraform {
-  backend "azurerm" {
-    resource_group_name  = "rg-tfstate-mgmt-uks-01"
-    storage_account_name = "sttfstatemgmtuks01" # Must match created management storage account
-    container_name       = "tfstate"
-    key                  = "bootstrap/terraform.tfstate"
-    use_azuread_auth     = true # Enterprise best practice: Authenticate via Entra ID, no SAS/access keys
-  }
-}
-*/
+# After the first apply, bootstrap-state-migrate.yml generates a temporary
+# azurerm backend configuration in the runner and migrates this local state to
+# tfstate/bootstrap/platform.tfstate. The file is not committed because the
+# first-run and post-migration workflows need different init sequences.
+#
+# For local manual migration, create a temporary backend block with:
+# terraform {
+#   backend "azurerm" {
+#     use_azuread_auth = true
+#   }
+# }
+# then run terraform init -migrate-state with the backend config values.

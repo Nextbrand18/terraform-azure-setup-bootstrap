@@ -1,20 +1,17 @@
-# ==============================================================================
-# WORKLOAD ROOT MODULE - RESOURCE GROUPS
-# ==============================================================================
-# Provisions isolated workload Resource Groups defined in `var.resource_groups`.
-
 locals {
   common_tags = merge(var.default_tags, {
     Environment = var.environment
-    Region      = var.location
+    Region      = var.region
     ManagedBy   = "Terraform"
   })
 }
 
-resource "azurerm_resource_group" "workload" {
+resource "azurerm_resource_group" "this" {
   for_each = var.resource_groups
 
   name     = each.key
-  location = coalesce(each.value.location, var.location)
-  tags     = merge(local.common_tags, each.value.tags)
+  location = each.value.location
+  tags = merge(local.common_tags, each.value.tags, {
+    ResourceGroupKey = each.key
+  })
 }

@@ -1,18 +1,12 @@
-# ==============================================================================
-# WORKLOAD ROOT MODULE - OUTPUTS
-# ==============================================================================
-
-output "resource_group_names" {
-  description = "Names of provisioned workload Resource Groups."
-  value       = { for k, rg in azurerm_resource_group.workload : k => rg.name }
+output "resource_group_ids" {
+  description = "Resource group IDs created by this environment/region state."
+  value       = { for key, rg in azurerm_resource_group.this : key => rg.id }
 }
 
 output "vnet_ids" {
-  description = "Resource IDs of provisioned Virtual Networks."
-  value       = { for k, v in module.vnets : k => v.vnet_id }
+  value = { for key, vnet in module.vnet : key => vnet.id }
 }
 
-output "vm_private_ips" {
-  description = "Private IP addresses of provisioned Linux Virtual Machines."
-  value       = { for k, vm in module.virtual_machines : k => vm.private_ip_address }
+output "vm_private_ip_addresses" {
+  value = { for key, vm in module.linux_vm : key => vm.private_ip_address }
 }
