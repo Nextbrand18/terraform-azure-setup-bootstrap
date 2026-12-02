@@ -31,6 +31,10 @@ Deploy environments independently: create **dev** first, then create **preprod**
 - `environments/<environment>/<region>/`: workload tfvars and backend config.
 - `.github/workflows/`: backend creation, migration, maintenance, identity verification, deployment and validation.
 
+
+
+> **Existing central-backend warning:** this refactor changes the former shared backend design into one backend per environment. If the previous central Storage Account has already been created or contains Terraform state, do not run the new first-run workflow against an environment that already has backend resources, and do not abandon or delete the old account. First inventory the existing state blobs and resources, then plan a controlled state migration/import for each environment. The first-run workflow is only for a genuinely new environment backend.
+
 ## 1. Prerequisites
 
 1. An Azure subscription for each environment's backend resources (subscriptions may be the same or different).
