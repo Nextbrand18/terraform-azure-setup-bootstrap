@@ -1,17 +1,17 @@
-# This is the location of the CENTRAL STATE STORAGE ACCOUNT only.
-# It does not restrict where workload resources can be deployed.
-location                     = "uksouth"
-state_resource_group_name    = "rg-tfstate-platform"
-state_storage_account_name   = "sttfstateREPLACEUNIQUE"
-container_name               = "tfstate"
-replication_type             = "ZRS"
-soft_delete_days             = 30
-enable_resource_lock         = true
+# Copy to bootstrap/environments/<environment>/terraform.tfvars.
+# Use one dedicated state backend per environment. Replace the Storage Account
+# name with a globally unique value before running the bootstrap workflow.
+location                      = "uksouth"
+state_resource_group_name     = "rg-tfstate-dev"
+state_storage_account_name    = "sttfstatedevreplace"
+container_name                = "tfstate"
+replication_type              = "ZRS"
+soft_delete_days              = 30
+enable_resource_lock          = true
 public_network_access_enabled = true
-
 tags = {
   ManagedBy   = "Terraform"
   Purpose     = "Terraform remote state"
   Owner       = "Platform"
-  Environment = "platform"
+  Environment = "dev"
 }

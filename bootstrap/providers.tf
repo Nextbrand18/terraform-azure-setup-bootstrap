@@ -9,6 +9,7 @@ terraform {
 }
 provider "azurerm" {
   features {}
-  # Set ARM_SUBSCRIPTION_ID in the shell/runner or select the subscription
-  # in the Azure CLI context. Subscription IDs are not Terraform variables.
+  use_oidc = true
+  # Subscription and OIDC identity come from ARM_SUBSCRIPTION_ID,
+  # ARM_CLIENT_ID, ARM_TENANT_ID and ARM_USE_OIDC.
 }

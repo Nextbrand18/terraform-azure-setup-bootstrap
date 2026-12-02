@@ -1,4 +1,4 @@
-resource_group_name  = "rg-tfstate-platform"
-storage_account_name = "sttfstateREPLACEUNIQUE"
+resource_group_name  = "rg-tfstate-prod"
+storage_account_name = "sttfstateprodreplace"
 container_name       = "tfstate"
 key                  = "prod/uksouth.tfstate"
