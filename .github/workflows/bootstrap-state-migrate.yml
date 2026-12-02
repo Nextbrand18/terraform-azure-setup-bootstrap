@@ -1,49 +1,33 @@
-name: Bootstrap - migrate state to Azure Blob
-
+name: Bootstrap - migrate environment state to Azure Blob
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: GitHub Environment whose OIDC identity has been granted Blob data access
+      environment:
+        description: Environment whose backend was just created
         required: true
         type: choice
-        options: [dev-uksouth, preprod-uksouth, prod-uksouth, prod-eastus]
+        options: [dev, preprod, prod]
       bootstrap_run_id:
-        description: Run ID of the successful Bootstrap - create central Terraform state backend workflow
+        description: Run ID of the successful backend creation workflow
         required: true
         type: string
-      state_resource_group_name:
-        description: Central state resource group
-        required: true
-        type: string
-      state_storage_account_name:
-        description: Central state storage account
-        required: true
-        type: string
-      state_subscription_id:
-        description: Subscription containing the state storage account
-        required: true
-        type: string
-
 permissions:
   actions: read
   contents: read
   id-token: write
-
 concurrency:
-  group: bootstrap-state-migration
+  group: bootstrap-state-migration-${{ inputs.environment }}
   cancel-in-progress: false
-
 jobs:
   migrate:
     runs-on: ubuntu-latest
-    environment: ${{ inputs.target }}
+    environment: ${{ inputs.environment }}
     env:
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-      ARM_SUBSCRIPTION_ID: ${{ inputs.state_subscription_id }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
     steps:
@@ -52,11 +36,10 @@ jobs:
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ inputs.state_subscription_id }}
-      - name: Download the exact bootstrap run's local state artifact
-        uses: actions/download-artifact@v4
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: actions/download-artifact@v4
         with:
-          name: bootstrap-local-state-${{ inputs.bootstrap_run_id }}
+          name: bootstrap-local-state-${{ inputs.environment }}-${{ inputs.bootstrap_run_id }}
           run-id: ${{ inputs.bootstrap_run_id }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -65,22 +48,32 @@ jobs:
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-      - name: Verify backend exists and Blob data access works
+      - name: Resolve backend configuration from environment tfvars
+        id: backend
+        working-directory: bootstrap
         env:
-          STATE_RG: ${{ inputs.state_resource_group_name }}
-          STORAGE: ${{ inputs.state_storage_account_name }}
+          TF_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          terraform init -backend=false -input=false
+          get_tfvar() {
+            printf '%s\n' "$1" | terraform console -no-color -var-file="environments/$TF_ENV/terraform.tfvars" | tr -d '"'
+          }
+          echo "resource_group_name=$(get_tfvar 'var.state_resource_group_name')" >> "$GITHUB_OUTPUT"
+          echo "storage_account_name=$(get_tfvar 'var.state_storage_account_name')" >> "$GITHUB_OUTPUT"
+          echo "container_name=$(get_tfvar 'var.container_name')" >> "$GITHUB_OUTPUT"
+          test -s terraform.tfstate
+      - name: Verify access and migrate bootstrap state
+        working-directory: bootstrap
+        env:
+          STATE_RG: ${{ steps.backend.outputs.resource_group_name }}
+          STORAGE: ${{ steps.backend.outputs.storage_account_name }}
+          CONTAINER: ${{ steps.backend.outputs.container_name }}
         run: |
           set -euo pipefail
           az storage account show --name "$STORAGE" --resource-group "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null
-          az storage container show --name tfstate --account-name "$STORAGE" --auth-mode login >/dev/null
-          test -s bootstrap/terraform.tfstate
-      - name: Migrate bootstrap state
-        working-directory: bootstrap
-        env:
-          STATE_RG: ${{ inputs.state_resource_group_name }}
-          STORAGE: ${{ inputs.state_storage_account_name }}
-        run: |
-          set -euo pipefail
+          az storage container show --name "$CONTAINER" --account-name "$STORAGE" --auth-mode login >/dev/null
+          test -s terraform.tfstate
           cat > backend.generated.tf <<'EOF'
           terraform {
             backend "azurerm" {
@@ -91,9 +84,8 @@ jobs:
           terraform init -input=false -migrate-state -force-copy \
             -backend-config="resource_group_name=$STATE_RG" \
             -backend-config="storage_account_name=$STORAGE" \
-            -backend-config="container_name=tfstate" \
-            -backend-config="key=bootstrap/platform.tfstate" \
+            -backend-config="container_name=$CONTAINER" \
+            -backend-config="key=bootstrap/backend.tfstate" \
             -backend-config="use_azuread_auth=true"
           terraform state list
-          terraform init -input=false
-          az storage blob show --account-name "$STORAGE" --container-name tfstate --name bootstrap/platform.tfstate --auth-mode login >/dev/null
+          az storage blob show --account-name "$STORAGE" --container-name "$CONTAINER" --name bootstrap/backend.tfstate --auth-mode login >/dev/null

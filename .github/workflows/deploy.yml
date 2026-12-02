@@ -1,39 +1,34 @@
 name: Terraform deployment
-
 on:
   workflow_dispatch:
     inputs:
-      target:
-        description: Environment and region to deploy
+      environment:
+        description: Environment to deploy
         required: true
         type: choice
-        options:
-          - dev-uksouth
-          - preprod-uksouth
-          - prod-uksouth
-          - prod-eastus
+        options: [dev, preprod, prod]
+      region:
+        description: Workload Azure region with a matching environment/region configuration
+        required: true
+        type: string
+        default: uksouth
       operation:
-        description: Plan only, or plan and apply (apply is protected by the GitHub Environment)
+        description: Plan only, or plan and apply
         required: true
         type: choice
         default: plan
-        options:
-          - plan
-          - apply
-
+        options: [plan, apply]
 permissions:
   contents: read
   id-token: write
-
 concurrency:
-  group: terraform-${{ inputs.target }}
+  group: terraform-${{ inputs.environment }}-${{ inputs.region }}
   cancel-in-progress: false
-
 jobs:
   terraform:
-    name: ${{ inputs.operation }} / ${{ inputs.target }}
+    name: ${{ inputs.operation }} / ${{ inputs.environment }} / ${{ inputs.region }}
     runs-on: ubuntu-latest
-    environment: ${{ inputs.target }}
+    environment: ${{ inputs.environment }}
     env:
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
@@ -42,65 +37,57 @@ jobs:
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-
-      - name: Validate required environment variables and derive target paths
-        id: target
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Validate environment and region configuration
         shell: bash
         env:
-          TARGET: ${{ inputs.target }}
+          TF_ENV: ${{ inputs.environment }}
+          TF_REGION: ${{ inputs.region }}
         run: |
           set -euo pipefail
-          : "${ARM_CLIENT_ID:?Set AZURE_CLIENT_ID in the selected GitHub Environment}"
-          : "${ARM_TENANT_ID:?Set AZURE_TENANT_ID in the selected GitHub Environment}"
-          : "${ARM_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID in the selected GitHub Environment}"
-          IFS='-' read -r TF_ENV TF_REGION <<< "$TARGET"
-          echo "environment=$TF_ENV" >> "$GITHUB_OUTPUT"
-          echo "region=$TF_REGION" >> "$GITHUB_OUTPUT"
-          test -f "environments/$TF_ENV/$TF_REGION/backend.hcl"
-          test -f "environments/$TF_ENV/$TF_REGION/terraform.tfvars"
-
-      - name: Azure login using GitHub OIDC
-        uses: azure/login@v2
+          : "${ARM_CLIENT_ID:?Set AZURE_CLIENT_ID in GitHub Environment $TF_ENV}"
+          : "${ARM_TENANT_ID:?Set AZURE_TENANT_ID in GitHub Environment $TF_ENV}"
+          : "${ARM_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID in GitHub Environment $TF_ENV}"
+          [[ "$TF_ENV" =~ ^(dev|preprod|prod)$ ]] || { echo "::error::Invalid environment"; exit 1; }
+          [[ "$TF_REGION" =~ ^[a-z0-9]+$ ]] || { echo "::error::Invalid region"; exit 1; }
+          test -f "environments/$TF_ENV/$TF_REGION/backend.hcl" || { echo "::error::No backend config for $TF_ENV/$TF_REGION"; exit 1; }
+          test -f "environments/$TF_ENV/$TF_REGION/terraform.tfvars" || { echo "::error::No tfvars for $TF_ENV/$TF_REGION"; exit 1; }
+      - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-
       - name: Terraform format check
         run: terraform fmt -check -recursive
-
-      - name: Initialise selected remote state
+      - name: Initialise selected regional remote state
         working-directory: terraform
-        run: terraform init -input=false -backend-config="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/backend.hcl"
-
+        env:
+          TF_ENV: ${{ inputs.environment }}
+          TF_REGION: ${{ inputs.region }}
+        run: terraform init -input=false -backend-config="../environments/$TF_ENV/$TF_REGION/backend.hcl"
       - name: Validate configuration
         working-directory: terraform
         run: terraform validate
-
       - name: Create execution plan
         working-directory: terraform
-        run: terraform plan -input=false -lock-timeout=5m -var-file="../environments/${{ steps.target.outputs.environment }}/${{ steps.target.outputs.region }}/terraform.tfvars" -out=tfplan
-
+        env:
+          TF_ENV: ${{ inputs.environment }}
+          TF_REGION: ${{ inputs.region }}
+        run: terraform plan -input=false -lock-timeout=5m -var-file="../environments/$TF_ENV/$TF_REGION/terraform.tfvars" -out=tfplan
       - name: Apply the exact saved plan
         if: inputs.operation == 'apply'
         working-directory: terraform
         run: terraform apply -input=false -lock-timeout=5m tfplan
-
       - name: Upload plan for review
         if: inputs.operation == 'plan'
         uses: actions/upload-artifact@v4
         with:
-          name: terraform-plan-${{ inputs.target }}-${{ github.run_id }}
+          name: terraform-plan-${{ inputs.environment }}-${{ inputs.region }}-${{ github.run_id }}
           path: terraform/tfplan
           if-no-files-found: error
           retention-days: 5
