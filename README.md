@@ -1,66 +1,98 @@
 # Azure Terraform platform bootstrap
 
-This repository deploys Azure workload infrastructure with Terraform. Each environment owns **one dedicated Terraform state Storage Account and Blob container**. All regions within that environment use the same backend account/container but have separate state keys.
+This repository provisions Azure workload infrastructure and its Terraform remote-state foundations. **Each environment has its own resource group and dedicated Storage Account**. Dev, preprod and prod never share a state Storage Account.
 
-Deploy environments independently: create **dev** first, then create **preprod** or **prod** only when required. Creating a new environment does not recreate or modify another environment's backend.
+The bootstrap Terraform root is deliberately flat. It has one tfvars file per environment; it does not contain nested environment or region directories.
 
 ## Architecture
 
-| Environment | Dedicated backend resource group | Dedicated Storage Account | Example regional state keys |
+| Environment | Backend resource group | Dedicated Storage Account | Example workload state key |
 |---|---|---|---|
-| dev | `rg-tfstate-dev` | `bootstrap/environments/dev/terraform.tfvars` | `dev/uksouth.tfstate` |
-| preprod | `rg-tfstate-preprod` | `bootstrap/environments/preprod/terraform.tfvars` | `preprod/uksouth.tfstate` |
-| prod | `rg-tfstate-prod` | `bootstrap/environments/prod/terraform.tfvars` | `prod/uksouth.tfstate`, `prod/eastus.tfstate` |
+| dev | `rg-tfstate-<subscription>-dev` | `sttfstate<domain>dev<hash>` | `dev/uksouth.tfstate` |
+| preprod | `rg-tfstate-<subscription>-preprod` | `sttfstate<domain>preprod<hash>` | `preprod/uksouth.tfstate` |
+| prod | `rg-tfstate-<subscription>-prod` | `sttfstate<domain>prod<hash>` | `prod/uksouth.tfstate` |
 
-- One backend Storage Account and one private container per environment.
-- Backend Storage Account region is independent of workload regions.
-- Each workload environment/region has a unique Blob state key.
-- Bootstrap state is stored at `bootstrap/backend.tfstate` in that environment's backend.
-- Backend resource details come from `bootstrap/environments/<environment>/terraform.tfvars`.
-- Workload resource details come from `environments/<environment>/<region>/terraform.tfvars`.
-- Subscription and OIDC identity come from GitHub Environment variables and standard `ARM_*` environment variables, not workflow inputs or tfvars.
-- All Azure role assignments are managed externally. No workflow or Terraform module creates, changes or removes RBAC assignments.
-- All workflows are manually triggered.
+The Storage Account belongs to an environment, not to a workload region. If Dev is initially deployed in UK South and UK West is needed later, reuse the Dev account and add a distinct state key for UK West. Creating Preprod or Prod later creates a separate account for that environment.
+
+Within each environment account, use private Blob containers to separate platform/workload layers (for example `bootstrap`, `platform`, `connectivity`, `identity`, and `app-payments`). A state address consists of the Storage Account, container and Blob key. Never reuse a key for another state.
+
+The current workload Terraform root is a combined platform deployment and uses the `platform` container. The other containers are provisioned as foundations for future independent Terraform roots/layers; do not assume separate containers alone split one Terraform root into independent states.
 
 ## Repository layout
 
-- `bootstrap/`: Terraform root for provisioning an environment's backend.
-- `bootstrap/environments/<environment>/terraform.tfvars`: backend resource configuration.
-- `modules/azurerm-backend/`: resource group, Storage Account, container, protection and management lock.
-- `terraform/`: workload Terraform root.
-- `environments/<environment>/<region>/`: workload tfvars and backend config.
-- `.github/workflows/`: backend creation, migration, maintenance, identity verification, deployment and validation.
+```text
+bootstrap/
+  main.tf
+  providers.tf
+  variables.tf
+  outputs.tf
+  backend.tf
+  dev.tfvars
+  preprod.tfvars
+  prod.tfvars
+  terraform.tfvars.example
 
+modules/
+  azurerm-backend/
 
+terraform/
+  # Workload Terraform root
 
-> **Existing central-backend warning:** this refactor changes the former shared backend design into one backend per environment. If the previous central Storage Account has already been created or contains Terraform state, do not run the new first-run workflow against an environment that already has backend resources, and do not abandon or delete the old account. First inventory the existing state blobs and resources, then plan a controlled state migration/import for each environment. The first-run workflow is only for a genuinely new environment backend.
+environments/
+  dev/<region>/
+  preprod/<region>/
+  prod/<region>/
 
-## 1. Prerequisites
+.github/workflows/
+  bootstrap-state-backend.yml
+  bootstrap-state-migrate.yml
+  bootstrap-state-maintenance.yml
+  bootstrap-identity-onboarding.yml
+  deploy.yml
+  validate.yml
+```
 
-1. An Azure subscription for each environment's backend resources (subscriptions may be the same or different).
-2. One Microsoft Entra OIDC identity for each GitHub Environment: `dev`, `preprod`, `prod`.
-3. GitHub Environments configured with the variables below and federated identity credentials.
-4. An external approved process for assigning Azure permissions.
-5. A globally unique Storage Account name per environment (3–24 lowercase letters/numbers).
-6. Keep Storage Account public network access enabled initially if GitHub-hosted runners have no private network path.
+## Backend security baseline
 
-Replace the example Storage Account names in the three bootstrap tfvars files with globally unique names before running the workflows. The example names are placeholders, not guaranteed to be available.
+- Separate resource group and Storage Account for each environment.
+- A `CanNotDelete` management lock scoped to the backend resource group, protecting the Storage Account and its child resources.
+- HTTPS-only, TLS 1.2 minimum, private Blob containers, public nested items disabled.
+- Shared-key access disabled and Entra ID data-plane authentication enabled.
+- Blob versioning enabled.
+- Blob and container soft delete enabled with 30-day retention.
+- Production replication should be ZRS or GRS (the supplied Prod tfvars uses ZRS as a starting point; select GRS if the required recovery design calls for geo-redundancy).
+- Public network access is configurable. Keep it enabled for GitHub-hosted runners until a supported private network path exists.
+- Optional Blob Private Endpoint, with subnet and Private DNS zone IDs supplied through the environment's tfvars.
 
-## 2. Configure GitHub Environments and OIDC
+Disabling public network access without a working private endpoint, private DNS resolution and runner VNet connectivity will break Terraform state access. A GitHub-hosted runner cannot reach a private endpoint in your VNet by default.
 
-Create these exact GitHub Environments under Repository → Settings → Environments: `dev`, `preprod`, `prod`.
+## 1. Bootstrap configuration
 
-Configure these environment variables in each:
+The only environment-specific bootstrap configuration files are:
+
+- `bootstrap/dev.tfvars`
+- `bootstrap/preprod.tfvars`
+- `bootstrap/prod.tfvars`
+
+Each file contains all backend resource details: resource group, Storage Account name, Azure location, containers, replication, retention, lock, network/private-endpoint options and tags.
+
+Replace the example Storage Account names with globally unique names (3–24 lowercase letters/numbers). The example values are syntactically valid placeholders, not guaranteed to be available. Replace `subid` in resource group names with your chosen subscription identifier/abbreviation. Subscription IDs themselves are not Terraform variables or workflow inputs.
+
+Do not put subscription IDs, client secrets or credentials in tfvars. The AzureRM provider obtains the subscription and OIDC identity from the GitHub Environment's `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_USE_OIDC` environment variables.
+
+## 2. GitHub Environments and OIDC
+
+Create GitHub Environments named exactly `dev`, `preprod`, and `prod`.
+
+Set these variables in each environment:
 
 | Variable | Purpose |
 |---|---|
-| `AZURE_CLIENT_ID` | Client/application ID of the environment OIDC identity |
+| `AZURE_CLIENT_ID` | Client/application ID of that environment's OIDC identity |
 | `AZURE_TENANT_ID` | Microsoft Entra tenant ID |
-| `AZURE_SUBSCRIPTION_ID` | Subscription for that environment's backend and workload resources |
+| `AZURE_SUBSCRIPTION_ID` | Subscription for that environment |
 
-Workflows export these as `ARM_CLIENT_ID`, `ARM_TENANT_ID`, and `ARM_SUBSCRIPTION_ID`. The AzureRM provider reads the subscription from `ARM_SUBSCRIPTION_ID`; there is no subscription workflow input or tfvars variable.
-
-Configure the federated credential subject:
+Configure a federated credential with subject:
 
 ```
 repo:<OWNER>/<REPOSITORY>:environment:<GITHUB_ENVIRONMENT_NAME>
@@ -72,90 +104,101 @@ Example:
 repo:Nextbrand18/terraform-azure-setup-bootstrap:environment:dev
 ```
 
-Use required reviewers and deployment branch restrictions for `preprod` and `prod` as appropriate.
+Use GitHub Environment protection/review rules for Preprod and Prod as required.
 
-### Azure permissions — external process only
+### Azure permissions (managed externally)
 
-Before backend creation, the environment identity needs sufficient subscription-scope permissions to create the resource group, Storage Account, Blob container and management lock. Subscription-level Contributor is one possible permission model.
+The identity needs permissions to create the resource group, Storage Account, containers, management lock and optional Private Endpoint resources. After initial creation, an administrator must grant the identity Storage Blob Data Contributor on its environment's backend account/container so it can read/write/lease Terraform state.
 
-After backend creation, an administrator must grant that identity Storage Blob Data Contributor on that environment's Storage Account or approved container scope. This is required for Blob state read/write/lease operations.
+**All RBAC role assignments remain externally managed.** This repository does not create, change or remove role assignments. Preserve the existing subscription-level permission model where that is the agreed approach.
 
-The identity must also have the workload permissions required for deployments. Preserve the existing subscription-level permission model. This repository does not create or modify role assignments.
+## 3. Backend workflow inputs
 
-## 3. Create the first environment backend
+The backend creation workflow follows the reviewed three-input structure:
 
-Start with **dev**. The backend resource group and Storage Account must not already exist. The initial apply uses local state because the remote backend has not yet been created.
+| Input | GitHub Actions type | Purpose |
+|---|---|---|
+| `region` | Choice | Backend Storage Account's configured Azure location (for example `uksouth`) |
+| `env` | Environment | Selects GitHub Environment, OIDC identity and subscription context |
+| `cmd` | Choice | `plan` or `apply` |
 
-1. Review `bootstrap/environments/dev/terraform.tfvars`.
-2. Set a globally unique `state_storage_account_name`; review the resource group, location, SKU, container, retention, lock, network setting and tags.
-3. Open Actions → **Bootstrap - create environment state backend** → Run workflow.
-4. Select `dev` and run.
+The workflow selects `bootstrap/<env>.tfvars`. It verifies that the selected region matches `location` in that tfvars file. The region input does **not** create a region-specific backend account. Workload regions are separate and are represented in workload state keys.
 
-The workflow reads resource configuration from the selected environment tfvars. It checks that the resource group does not already exist, then runs Terraform init, validate, plan and apply using local state. It uploads the local bootstrap state as a one-day artifact named `bootstrap-local-state-dev-<run-id>`. Record the successful run ID.
+The backend creation workflow uses local state for the first apply because the remote account does not exist yet. It plans and applies the exact saved plan in the same run. On apply, it uploads the local bootstrap state as a one-day artifact for the separate migration workflow. A plan-only run does not create infrastructure or upload a state artifact.
 
-Do not rerun this first-run workflow once the backend resource group exists. Use the maintenance workflow for subsequent changes.
+## 4. First deployment: Dev / UK South
 
-## 4. Grant Blob access and migrate bootstrap state
+Before running:
 
-After backend creation, ask the Azure administrator to grant the `dev` identity Storage Blob Data Contributor on the new dev Storage Account (or approved container scope).
+1. Review `bootstrap/dev.tfvars`.
+2. Replace the Storage Account placeholder with a globally unique name.
+3. Replace `subid` in the resource group name with the chosen subscription abbreviation.
+4. Confirm `location = "uksouth"`, replication, retention, containers, lock and network settings.
+5. Ensure the Dev GitHub Environment OIDC identity has the required externally assigned Azure permissions.
+
+Then:
+
+1. Open Actions → **Bootstrap - create environment state backend**.
+2. Select region `uksouth`.
+3. Select GitHub Environment `dev`.
+4. Select `plan` first and review the plan.
+5. Run again with `apply` when ready. Record the successful workflow run ID.
+
+The workflow creates the Dev resource group, Storage Account, private containers, protection settings and lock using local Terraform state. Do not rerun this first-creation workflow once the resource group exists.
+
+## 5. Grant Blob access and migrate bootstrap state
+
+After the backend exists, have the Azure administrator grant the Dev identity Storage Blob Data Contributor on the Dev backend account (or approved container scope).
 
 1. Open Actions → **Bootstrap - migrate environment state to Azure Blob**.
-2. Select `dev` and enter the successful creation workflow's run ID.
-3. Run the workflow.
+2. Select GitHub Environment `dev`.
+3. Enter the successful backend creation run ID.
+4. Run the workflow.
 
-It downloads the exact run's local-state artifact, reads backend settings from `bootstrap/environments/dev/terraform.tfvars`, verifies Blob access and migrates state to `bootstrap/backend.tfstate` in the dev container.
+It downloads the local-state artifact from that exact run and migrates it to the Dev account's `bootstrap` container with key `bootstrap/backend.tfstate`.
 
-If the artifact expires, do not recreate the backend. Recover the original state securely or follow a reviewed state recovery/import process. Do not apply an empty state to existing resources.
+If the artifact expires, do not recreate the backend or apply an empty state. Recover the original state securely or use a reviewed state recovery/import procedure.
 
-## 5. Onboard another environment when needed
+## 6. Future environments and workload regions
 
-For `preprod` or `prod`, repeat this independent process:
+### Add Preprod or Prod
 
-1. Configure that GitHub Environment's OIDC variables and federated credential.
-2. Review `bootstrap/environments/<environment>/terraform.tfvars`; set a unique Storage Account name and confirm all backend settings.
-3. Ensure that identity has subscription-level permissions for first-run backend creation.
-4. Run **Bootstrap - create environment state backend**, selecting only the required environment.
-5. Have the administrator grant Blob Data Contributor on that environment's new Storage Account.
-6. Run **Bootstrap - migrate environment state to Azure Blob**, using the creation run ID.
-7. Run **Bootstrap - verify environment identity and state access**.
+When required, independently review `bootstrap/preprod.tfvars` or `bootstrap/prod.tfvars`, configure that GitHub Environment's OIDC identity and permissions, and repeat the create → external Blob RBAC grant → migrate sequence. This does not modify Dev.
 
-The dev backend is not reused, recreated or modified when preprod or prod is onboarded. Each environment has its own state boundary and identity.
+### Add another workload region
 
-## 6. Deploy workload regions
+A future Dev UK West deployment reuses the Dev Storage Account and containers. Add the corresponding workload configuration under `environments/dev/ukwest/` and set its backend config to the Dev account, the relevant workload container, and a unique key such as `dev/ukwest.tfstate`.
 
-The deployment workflow asks for Environment (`dev`, `preprod`, `prod`), Region (for example `uksouth` or `eastus`) and Operation (`plan` or `apply`).
+Do not create another Dev Storage Account just because a new workload region is added. Preprod and Prod each use their own separate accounts.
 
-It selects `environments/<environment>/<region>/backend.hcl` and `terraform.tfvars`. The backend config points to that environment's Storage Account and uses a unique region-specific key. For example, `prod/uksouth` and `prod/eastus` share the prod Storage Account but use separate state keys.
+## 7. Backend maintenance workflow
 
-Before deployment:
+Use **Bootstrap - maintain environment state backend** after initial migration. It accepts GitHub Environment and `plan`/`apply`, initializes the existing remote bootstrap state (`bootstrap` container, `bootstrap/backend.tfstate` key), and plans/applies changes from the matching flat tfvars file. It does not use the first-run local-state path.
 
-1. Confirm the environment backend has been created and its bootstrap state migrated.
-2. Confirm the identity has Blob Data Contributor on that environment's Storage Account.
-3. Review the matching workload tfvars and replace placeholders such as SSH public keys.
-4. Run `plan`, review the output, then run a separate `apply` when ready. The apply run creates a fresh plan and applies that exact plan in the same run; it does not reuse an older plan artifact.
-5. Use GitHub Environment protection rules for preprod and prod.
+Do not use the creation workflow for routine changes and do not destroy a backend as part of workload cleanup.
 
-To add another workload region, create `environments/<environment>/<region>/terraform.tfvars` and `backend.hcl`. Reuse that environment's resource group, Storage Account and container, but use a new unique state key such as `prod/ukwest.tfstate`. No new backend Storage Account is needed.
+## 8. Workload deployment workflow
 
-## 7. Maintain an environment backend
+The workload deployment workflow uses the same reviewed selection convention:
 
-Use Actions → **Bootstrap - maintain environment state backend** and select the environment. The workflow reads backend details from its bootstrap tfvars, configures the remote backend at `bootstrap/backend.tfstate`, then validates, plans and applies the exact saved plan.
+- `region`: workload region choice
+- `env`: GitHub Environment
+- `cmd`: `plan` or `apply`
 
-Do not use the first-run creation workflow for routine changes. Do not destroy an environment backend as part of workload cleanup.
+It selects `environments/<env>/<region>/backend.hcl` and `terraform.tfvars`. Each environment's backend HCL points to that environment's dedicated account, the `platform` container, and a unique region-specific key. For example, `prod/uksouth.tfstate` and `prod/ukwest.tfstate` are separate states in the Prod account.
 
-## 8. Security and operating rules
+The workflow creates a fresh plan in each run and applies that exact plan only when `cmd=apply`. It does not apply a stale plan artifact from a previous run.
 
-The backend module configures HTTPS-only traffic, TLS 1.2 minimum, private container access, shared-key authentication disabled, Entra authentication, Blob versioning, soft delete and a `CanNotDelete` management lock.
+## 9. Validation and operational safeguards
 
-- Public network access remains enabled initially for GitHub-hosted runners. Do not disable it until runners have a working private endpoint/private DNS path or another approved route.
-- Treat Terraform state and plan artifacts as sensitive. Do not commit state, plans, populated local tfvars, private SSH keys or credentials.
-- Keep temporary state artifacts short-lived and repository access restricted.
-- Never reuse a state key between environment/region combinations.
-- Never point one environment at another environment's backend.
-- Never delete a backend Storage Account to clean up workload resources.
-- All Azure role assignments remain externally managed.
-- Test dev first, then preprod, then prod. Review every plan before applying.
+Run **Terraform validation** to check formatting and validate the bootstrap and workload roots without contacting the remote backend.
 
-## 9. Validation
+- Keep public network access enabled until the CI/CD runner has a tested private route.
+- Treat Terraform state and plan files as sensitive.
+- Do not commit populated local state, plan files, credentials or private keys.
+- Never point one environment at another environment's account.
+- Never reuse a state key for different workload states.
+- Do not remove the backend resource group lock without an approved recovery/maintenance process.
+- Test Dev first, then Preprod, then Prod; review plans before applying.
 
-Open Actions → **Terraform validation** → Run workflow. It checks formatting, initialises both Terraform roots without a remote backend, validates configuration, and runs TFLint and Checkov. It does not authenticate to Azure or deploy resources.
+> **Existing-backend warning:** this refactor changes the previous shared backend model. If a former central Storage Account or any environment backend already exists or contains state, do not run the first-creation workflow against it. Inventory existing resources and state blobs, then plan a controlled state migration/import. Keep the old account until all states are verified in their new locations.

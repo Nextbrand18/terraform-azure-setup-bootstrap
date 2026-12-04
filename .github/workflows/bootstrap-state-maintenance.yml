@@ -1,22 +1,33 @@
 name: Bootstrap - maintain environment state backend
+
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: Environment whose backend infrastructure will be maintained
+      env:
+        description: GitHub Environment whose backend infrastructure will be maintained
+        type: environment
         required: true
+      cmd:
+        description: Terraform plan or apply
         type: choice
-        options: [dev, preprod, prod]
+        default: plan
+        required: true
+        options:
+          - plan
+          - apply
+
 permissions:
   contents: read
   id-token: write
+
 concurrency:
-  group: bootstrap-state-maintenance-${{ inputs.environment }}
+  group: bootstrap-state-maintenance-${{ inputs.env }}
   cancel-in-progress: false
+
 jobs:
   maintain:
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: ${{ inputs.env }}
     env:
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
@@ -36,27 +47,24 @@ jobs:
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-      - name: Resolve backend configuration from environment tfvars
+      - name: Resolve backend configuration
         id: backend
         working-directory: bootstrap
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
         run: |
           set -euo pipefail
           terraform init -backend=false -input=false
           get_tfvar() {
-            printf '%s\n' "$1" | terraform console -no-color -var-file="environments/$TF_ENV/terraform.tfvars" | tr -d '"'
+            printf '%s\n' "$1" | terraform console -no-color -var-file="$TF_ENV.tfvars" | tr -d '"'
           }
           echo "resource_group_name=$(get_tfvar 'var.state_resource_group_name')" >> "$GITHUB_OUTPUT"
           echo "storage_account_name=$(get_tfvar 'var.state_storage_account_name')" >> "$GITHUB_OUTPUT"
-          echo "container_name=$(get_tfvar 'var.container_name')" >> "$GITHUB_OUTPUT"
-      - name: Plan and apply backend maintenance
+      - name: Initialise remote bootstrap state
         working-directory: bootstrap
         env:
-          TF_ENV: ${{ inputs.environment }}
           STATE_RG: ${{ steps.backend.outputs.resource_group_name }}
           STORAGE: ${{ steps.backend.outputs.storage_account_name }}
-          CONTAINER: ${{ steps.backend.outputs.container_name }}
         run: |
           set -euo pipefail
           cat > backend.generated.tf <<'EOF'
@@ -69,10 +77,18 @@ jobs:
           terraform init -input=false \
             -backend-config="resource_group_name=$STATE_RG" \
             -backend-config="storage_account_name=$STORAGE" \
-            -backend-config="container_name=$CONTAINER" \
+            -backend-config="container_name=bootstrap" \
             -backend-config="key=bootstrap/backend.tfstate" \
             -backend-config="use_azuread_auth=true"
+      - name: Create Terraform plan
+        working-directory: bootstrap
+        env:
+          TF_ENV: ${{ inputs.env }}
+        run: |
           terraform fmt -check
           terraform validate
-          terraform plan -input=false -lock-timeout=5m -var-file="environments/$TF_ENV/terraform.tfvars" -out=bootstrap.tfplan
-          terraform apply -input=false -lock-timeout=5m bootstrap.tfplan
+          terraform plan -input=false -lock-timeout=5m -var-file="$TF_ENV.tfvars" -out=bootstrap.tfplan
+      - name: Apply exact saved plan
+        if: inputs.cmd == 'apply'
+        working-directory: bootstrap
+        run: terraform apply -input=false -lock-timeout=5m bootstrap.tfplan

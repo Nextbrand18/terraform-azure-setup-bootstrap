@@ -1,19 +1,21 @@
 name: Bootstrap - verify environment identity and state access
+
 on:
   workflow_dispatch:
     inputs:
-      environment:
+      env:
         description: GitHub Environment to verify
+        type: environment
         required: true
-        type: choice
-        options: [dev, preprod, prod]
+
 permissions:
   contents: read
   id-token: write
+
 jobs:
   verify:
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: ${{ inputs.env }}
     env:
       ARM_USE_OIDC: "true"
       ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -36,32 +38,32 @@ jobs:
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-      - name: Resolve this environment backend from tfvars
+      - name: Resolve backend settings from flat tfvars
         id: backend
         working-directory: bootstrap
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
         run: |
           set -euo pipefail
           terraform init -backend=false -input=false
           get_tfvar() {
-            printf '%s\n' "$1" | terraform console -no-color -var-file="environments/$TF_ENV/terraform.tfvars" | tr -d '"'
+            printf '%s\n' "$1" | terraform console -no-color -var-file="$TF_ENV.tfvars" | tr -d '"'
           }
           echo "storage_account_name=$(get_tfvar 'var.state_storage_account_name')" >> "$GITHUB_OUTPUT"
-          echo "container_name=$(get_tfvar 'var.container_name')" >> "$GITHUB_OUTPUT"
-      - name: Verify identity and Blob read/write/delete access
+      - name: Verify identity and Blob data-plane access
         env:
           STORAGE: ${{ steps.backend.outputs.storage_account_name }}
-          CONTAINER: ${{ steps.backend.outputs.container_name }}
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
         run: |
           set -euo pipefail
           az account show --query '{subscription:id,tenant:tenantId,user:user.name}' --output table
-          az storage container show --name "$CONTAINER" --account-name "$STORAGE" --auth-mode login >/dev/null
+          for CONTAINER in bootstrap platform; do
+            az storage container show --name "$CONTAINER" --account-name "$STORAGE" --auth-mode login >/dev/null
+          done
           printf 'oidc-access-check\n' > /tmp/oidc-access-check.txt
-          az storage blob upload --account-name "$STORAGE" --container-name "$CONTAINER" \
+          az storage blob upload --account-name "$STORAGE" --container-name platform \
             --name "access-checks/$TF_ENV.txt" --file /tmp/oidc-access-check.txt \
             --auth-mode login --overwrite true >/dev/null
-          az storage blob delete --account-name "$STORAGE" --container-name "$CONTAINER" \
+          az storage blob delete --account-name "$STORAGE" --container-name platform \
             --name "access-checks/$TF_ENV.txt" --auth-mode login
           echo "Blob data-plane read/write/delete succeeded. No role assignments were created or changed."

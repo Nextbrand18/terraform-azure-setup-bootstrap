@@ -1,9 +1,11 @@
 variable "resource_group_name" {
   type = string
 }
+
 variable "location" {
   type = string
 }
+
 variable "storage_account_name" {
   type = string
   validation {
@@ -11,14 +13,20 @@ variable "storage_account_name" {
     error_message = "Storage account name must be 3-24 lowercase alphanumeric characters."
   }
 }
-variable "container_name" {
-  type    = string
-  default = "tfstate"
+
+variable "containers" {
+  type = set(string)
+  validation {
+    condition     = length(var.containers) > 0 && alltrue([for name in var.containers : can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", name))])
+    error_message = "Container names must be 3-63 lowercase letters, numbers or hyphens."
+  }
 }
+
 variable "replication_type" {
   type    = string
   default = "ZRS"
 }
+
 variable "soft_delete_days" {
   type    = number
   default = 30
@@ -27,15 +35,37 @@ variable "soft_delete_days" {
     error_message = "Retention must be between 7 and 365 days."
   }
 }
+
 variable "enable_resource_lock" {
   type    = bool
   default = true
 }
+
 variable "public_network_access_enabled" {
-  description = "Keep enabled until the runner has private endpoint connectivity."
-  type        = bool
-  default     = true
+  type    = bool
+  default = true
 }
+
+variable "private_endpoint_enabled" {
+  type    = bool
+  default = false
+}
+
+variable "private_endpoint_subnet_id" {
+  type     = string
+  default  = null
+  nullable = true
+  validation {
+    condition     = var.private_endpoint_enabled == false || (var.private_endpoint_subnet_id != null && length(var.private_endpoint_subnet_id) > 0)
+    error_message = "private_endpoint_subnet_id is required when private_endpoint_enabled is true."
+  }
+}
+
+variable "private_dns_zone_ids" {
+  type    = list(string)
+  default = []
+}
+
 variable "tags" {
   type    = map(string)
   default = {}

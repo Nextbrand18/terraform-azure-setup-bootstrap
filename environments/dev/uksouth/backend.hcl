@@ -1,4 +1,4 @@
-resource_group_name  = "rg-tfstate-dev"
-storage_account_name = "sttfstatedevreplace"
-container_name       = "tfstate"
+resource_group_name  = "rg-tfstate-subid-dev"
+storage_account_name = "sttfstdevreplace"
+container_name       = "platform"
 key                  = "dev/uksouth.tfstate"

@@ -1,22 +1,41 @@
 name: Bootstrap - create environment state backend
+
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: Environment whose dedicated state backend will be created
-        required: true
+      region:
+        description: Azure region configured for this environment's backend Storage Account
         type: choice
-        options: [dev, preprod, prod]
+        default: uksouth
+        required: true
+        options:
+          - uksouth
+      env:
+        description: GitHub Environment to deploy
+        type: environment
+        required: true
+      cmd:
+        description: Terraform plan or apply
+        type: choice
+        default: plan
+        required: true
+        options:
+          - plan
+          - apply
+
 permissions:
   contents: read
   id-token: write
+
 concurrency:
-  group: bootstrap-state-backend-${{ inputs.environment }}
+  group: bootstrap-state-backend-${{ inputs.env }}
   cancel-in-progress: false
+
 jobs:
   create-backend:
+    name: ${{ inputs.cmd }} / ${{ inputs.env }} / ${{ inputs.region }}
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: ${{ inputs.env }}
     env:
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
@@ -27,61 +46,92 @@ jobs:
       TF_INPUT: "false"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-      - name: Validate environment configuration
+
+      - name: Validate inputs and environment configuration
         shell: bash
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
+          TF_REGION: ${{ inputs.region }}
         run: |
           set -euo pipefail
           : "${ARM_CLIENT_ID:?Set AZURE_CLIENT_ID in GitHub Environment $TF_ENV}"
           : "${ARM_TENANT_ID:?Set AZURE_TENANT_ID in GitHub Environment $TF_ENV}"
           : "${ARM_SUBSCRIPTION_ID:?Set AZURE_SUBSCRIPTION_ID in GitHub Environment $TF_ENV}"
-          test -f "bootstrap/environments/$TF_ENV/terraform.tfvars"
+          test -f "bootstrap/$TF_ENV.tfvars" || {
+            echo "::error::Missing bootstrap/$TF_ENV.tfvars"
+            exit 1
+          }
+
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-      - name: Refuse to overwrite an existing environment backend
+
+      - name: Initialise Terraform with local state
+        working-directory: bootstrap
+        run: terraform init -backend=false -input=false
+
+      - name: Validate backend region and prevent accidental recreation
+        working-directory: bootstrap
         shell: bash
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
+          TF_REGION: ${{ inputs.region }}
         run: |
           set -euo pipefail
-          terraform -chdir=bootstrap init -backend=false -input=false
           get_tfvar() {
-            printf '%s\n' "$1" | terraform -chdir=bootstrap console -no-color -var-file="environments/$TF_ENV/terraform.tfvars" | tr -d '"'
+            printf '%s\n' "$1" | terraform console -no-color -var-file="$TF_ENV.tfvars" | tr -d '"'
           }
+          CONFIGURED_LOCATION="$(get_tfvar 'var.location')"
           STATE_RG="$(get_tfvar 'var.state_resource_group_name')"
           STORAGE="$(get_tfvar 'var.state_storage_account_name')"
-          if az group exists --name "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" | grep -qi true; then
-            echo "::error::Resource group $STATE_RG already exists. Use maintenance or a reviewed import/recovery process."
+
+          if [[ "$CONFIGURED_LOCATION" != "$TF_REGION" ]]; then
+            echo "::error::Selected region ($TF_REGION) does not match location ($CONFIGURED_LOCATION) in bootstrap/$TF_ENV.tfvars."
             exit 1
           fi
+
+          if az group exists --name "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" | grep -qi true; then
+            echo "::error::Resource group $STATE_RG already exists. This is a first-time creation workflow; use the maintenance or reviewed recovery/import process."
+            exit 1
+          fi
+
           if az storage account show --name "$STORAGE" --resource-group "$STATE_RG" --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1; then
             echo "::error::Storage Account already exists. Refusing to create a new local state."
             exit 1
           fi
-      - name: Create backend using local state
+
+      - name: Check formatting and validate
         working-directory: bootstrap
-        env:
-          TF_ENV: ${{ inputs.environment }}
         run: |
-          set -euo pipefail
-          terraform init -input=false
           terraform fmt -check
           terraform validate
-          terraform plan -input=false -var-file="environments/$TF_ENV/terraform.tfvars" -out=bootstrap.tfplan
+
+      - name: Create Terraform plan
+        working-directory: bootstrap
+        env:
+          TF_ENV: ${{ inputs.env }}
+        run: terraform plan -input=false -var-file="$TF_ENV.tfvars" -out=bootstrap.tfplan
+
+      - name: Apply the exact saved plan
+        if: inputs.cmd == 'apply'
+        working-directory: bootstrap
+        run: |
           terraform apply -input=false bootstrap.tfplan
           terraform output
-          test -f terraform.tfstate
-      - uses: actions/upload-artifact@v4
+          test -s terraform.tfstate
+
+      - name: Upload local bootstrap state for migration
+        if: inputs.cmd == 'apply'
+        uses: actions/upload-artifact@v4
         with:
-          name: bootstrap-local-state-${{ inputs.environment }}-${{ github.run_id }}
+          name: bootstrap-local-state-${{ inputs.env }}-${{ github.run_id }}
           path: |
             bootstrap/terraform.tfstate
             bootstrap/terraform.tfstate.backup

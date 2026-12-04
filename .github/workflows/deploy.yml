@@ -1,34 +1,43 @@
 name: Terraform deployment
+
 on:
   workflow_dispatch:
     inputs:
-      environment:
-        description: Environment to deploy
-        required: true
-        type: choice
-        options: [dev, preprod, prod]
       region:
-        description: Workload Azure region with a matching environment/region configuration
-        required: true
-        type: string
+        description: Workload Azure region
+        type: choice
         default: uksouth
-      operation:
-        description: Plan only, or plan and apply
         required: true
+        options:
+          - uksouth
+          - ukwest
+          - eastus
+      env:
+        description: GitHub Environment to deploy
+        type: environment
+        required: true
+      cmd:
+        description: Terraform plan or apply
         type: choice
         default: plan
-        options: [plan, apply]
+        required: true
+        options:
+          - plan
+          - apply
+
 permissions:
   contents: read
   id-token: write
+
 concurrency:
-  group: terraform-${{ inputs.environment }}-${{ inputs.region }}
+  group: terraform-${{ inputs.env }}-${{ inputs.region }}
   cancel-in-progress: false
+
 jobs:
   terraform:
-    name: ${{ inputs.operation }} / ${{ inputs.environment }} / ${{ inputs.region }}
+    name: ${{ inputs.cmd }} / ${{ inputs.env }} / ${{ inputs.region }}
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
+    environment: ${{ inputs.env }}
     env:
       ARM_USE_OIDC: "true"
       ARM_USE_AZUREAD: "true"
@@ -39,10 +48,10 @@ jobs:
       TF_INPUT: "false"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-      - name: Validate environment and region configuration
+      - name: Validate selected configuration
         shell: bash
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
           TF_REGION: ${{ inputs.region }}
         run: |
           set -euo pipefail
@@ -67,7 +76,7 @@ jobs:
       - name: Initialise selected regional remote state
         working-directory: terraform
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
           TF_REGION: ${{ inputs.region }}
         run: terraform init -input=false -backend-config="../environments/$TF_ENV/$TF_REGION/backend.hcl"
       - name: Validate configuration
@@ -76,18 +85,18 @@ jobs:
       - name: Create execution plan
         working-directory: terraform
         env:
-          TF_ENV: ${{ inputs.environment }}
+          TF_ENV: ${{ inputs.env }}
           TF_REGION: ${{ inputs.region }}
         run: terraform plan -input=false -lock-timeout=5m -var-file="../environments/$TF_ENV/$TF_REGION/terraform.tfvars" -out=tfplan
       - name: Apply the exact saved plan
-        if: inputs.operation == 'apply'
+        if: inputs.cmd == 'apply'
         working-directory: terraform
         run: terraform apply -input=false -lock-timeout=5m tfplan
       - name: Upload plan for review
-        if: inputs.operation == 'plan'
+        if: inputs.cmd == 'plan'
         uses: actions/upload-artifact@v4
         with:
-          name: terraform-plan-${{ inputs.environment }}-${{ inputs.region }}-${{ github.run_id }}
+          name: terraform-plan-${{ inputs.env }}-${{ inputs.region }}-${{ github.run_id }}
           path: terraform/tfplan
           if-no-files-found: error
           retention-days: 5
