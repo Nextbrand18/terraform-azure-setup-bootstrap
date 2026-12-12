@@ -3,6 +3,7 @@ state_resource_group_name     = "rg-tfstate-subid-dev"
 state_storage_account_name    = "sttfstdevreplace"
 containers                    = ["bootstrap", "platform", "connectivity", "identity", "app-payments"]
 replication_type              = "ZRS"
+shared_access_key_enabled     = true # Initial creation only; disable after Blob RBAC and state migration.
 soft_delete_days              = 30
 enable_resource_lock          = true
 public_network_access_enabled = true

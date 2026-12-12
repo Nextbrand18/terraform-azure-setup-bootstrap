@@ -27,6 +27,11 @@ variable "replication_type" {
   default = "ZRS"
 }
 
+variable "shared_access_key_enabled" {
+  description = "Enable only for initial bootstrap when creating Blob containers before Blob data-plane RBAC is assigned."
+  type        = bool
+}
+
 variable "soft_delete_days" {
   type    = number
   default = 30
@@ -56,7 +61,7 @@ variable "private_endpoint_subnet_id" {
   default  = null
   nullable = true
   validation {
-    condition     = var.private_endpoint_enabled == false || (var.private_endpoint_subnet_id != null && length(var.private_endpoint_subnet_id) > 0)
+    condition     = !var.private_endpoint_enabled || try(length(trimspace(var.private_endpoint_subnet_id)) > 0, false)
     error_message = "private_endpoint_subnet_id is required when private_endpoint_enabled is true."
   }
 }

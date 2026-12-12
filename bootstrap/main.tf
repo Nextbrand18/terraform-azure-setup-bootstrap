@@ -6,6 +6,7 @@ module "backend" {
   storage_account_name          = var.state_storage_account_name
   containers                    = var.containers
   replication_type              = var.replication_type
+  shared_access_key_enabled     = var.shared_access_key_enabled
   soft_delete_days              = var.soft_delete_days
   enable_resource_lock          = var.enable_resource_lock
   public_network_access_enabled = var.public_network_access_enabled

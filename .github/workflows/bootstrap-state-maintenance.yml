@@ -58,8 +58,14 @@ jobs:
           get_tfvar() {
             printf '%s\n' "$1" | terraform console -no-color -var-file="$TF_ENV.tfvars" | tr -d '"'
           }
-          echo "resource_group_name=$(get_tfvar 'var.state_resource_group_name')" >> "$GITHUB_OUTPUT"
-          echo "storage_account_name=$(get_tfvar 'var.state_storage_account_name')" >> "$GITHUB_OUTPUT"
+          STATE_RG="$(get_tfvar 'var.state_resource_group_name')"
+          STORAGE="$(get_tfvar 'var.state_storage_account_name')"
+          if [[ -z "$STATE_RG" || -z "$STORAGE" ]]; then
+            echo "::error::Could not resolve resource group or Storage Account from bootstrap/$TF_ENV.tfvars."
+            exit 1
+          fi
+          echo "resource_group_name=$STATE_RG" >> "$GITHUB_OUTPUT"
+          echo "storage_account_name=$STORAGE" >> "$GITHUB_OUTPUT"
       - name: Initialise remote bootstrap state
         working-directory: bootstrap
         env:

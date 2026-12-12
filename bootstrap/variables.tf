@@ -39,6 +39,11 @@ variable "replication_type" {
   }
 }
 
+variable "shared_access_key_enabled" {
+  description = "Set true for first creation; set false after Blob RBAC is assigned and bootstrap state is migrated."
+  type        = bool
+}
+
 variable "soft_delete_days" {
   description = "Blob and container soft-delete retention in days."
   type        = number

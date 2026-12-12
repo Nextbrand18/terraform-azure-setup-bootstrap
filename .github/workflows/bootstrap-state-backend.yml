@@ -92,6 +92,11 @@ jobs:
           STATE_RG="$(get_tfvar 'var.state_resource_group_name')"
           STORAGE="$(get_tfvar 'var.state_storage_account_name')"
 
+          if [[ -z "$CONFIGURED_LOCATION" || -z "$STATE_RG" || -z "$STORAGE" ]]; then
+            echo "::error::Could not resolve location, resource group or Storage Account from bootstrap/$TF_ENV.tfvars."
+            exit 1
+          fi
+
           if [[ "$CONFIGURED_LOCATION" != "$TF_REGION" ]]; then
             echo "::error::Selected region ($TF_REGION) does not match location ($CONFIGURED_LOCATION) in bootstrap/$TF_ENV.tfvars."
             exit 1

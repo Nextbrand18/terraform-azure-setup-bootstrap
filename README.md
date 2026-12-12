@@ -57,7 +57,8 @@ environments/
 - Separate resource group and Storage Account for each environment.
 - A `CanNotDelete` management lock scoped to the backend resource group, protecting the Storage Account and its child resources.
 - HTTPS-only, TLS 1.2 minimum, private Blob containers, public nested items disabled.
-- Shared-key access disabled and Entra ID data-plane authentication enabled.
+- Shared-key access is disabled in the final configuration and Entra ID data-plane authentication is enabled.
+- For first-time creation only, Shared Key is temporarily enabled so Terraform can create private Blob containers before Blob data-plane RBAC is assigned. After granting Storage Blob Data Contributor and migrating bootstrap state, set `shared_access_key_enabled = false` in the environment tfvars and apply through the maintenance workflow.
 - Blob versioning enabled.
 - Blob and container soft delete enabled with 30-day retention.
 - Production replication should be ZRS or GRS (the supplied Prod tfvars uses ZRS as a starting point; select GRS if the required recovery design calls for geo-redundancy).
@@ -108,7 +109,7 @@ Use GitHub Environment protection/review rules for Preprod and Prod as required.
 
 ### Azure permissions (managed externally)
 
-The identity needs permissions to create the resource group, Storage Account, containers, management lock and optional Private Endpoint resources. After initial creation, an administrator must grant the identity Storage Blob Data Contributor on its environment's backend account/container so it can read/write/lease Terraform state.
+For first creation, the identity needs **Contributor** at subscription scope to create the resource group and backend resources, plus **Locks Contributor** (or an equivalent custom role including `Microsoft.Authorization/locks/write`) because Contributor cannot create the management lock. If Private Endpoint creation is enabled, it also needs the required network permissions on the target VNet/subnet. These permissions are assigned externally. After the Storage Account exists, an administrator must grant the identity **Storage Blob Data Contributor** at the Storage Account scope. This enables Blob container access and Terraform state read/write/lease operations using Entra ID.
 
 **All RBAC role assignments remain externally managed.** This repository does not create, change or remove role assignments. Preserve the existing subscription-level permission model where that is the agreed approach.
 
@@ -133,8 +134,9 @@ Before running:
 1. Review `bootstrap/dev.tfvars`.
 2. Replace the Storage Account placeholder with a globally unique name.
 3. Replace `subid` in the resource group name with the chosen subscription abbreviation.
-4. Confirm `location = "uksouth"`, replication, retention, containers, lock and network settings.
-5. Ensure the Dev GitHub Environment OIDC identity has the required externally assigned Azure permissions.
+4. Confirm `location = "uksouth"`, `shared_access_key_enabled = true` for initial creation, replication, retention, containers, lock and network settings.
+5. Replace the placeholder resource-group and Storage Account names with your actual values. Update `environments/dev/uksouth/backend.hcl` to use the same names.
+6. Ensure the Dev GitHub Environment OIDC identity has the required externally assigned Azure permissions.
 
 Then:
 
@@ -146,16 +148,18 @@ Then:
 
 The workflow creates the Dev resource group, Storage Account, private containers, protection settings and lock using local Terraform state. Do not rerun this first-creation workflow once the resource group exists.
 
-## 5. Grant Blob access and migrate bootstrap state
+## 5. Grant Blob access, migrate bootstrap state and disable Shared Key
 
-After the backend exists, have the Azure administrator grant the Dev identity Storage Blob Data Contributor on the Dev backend account (or approved container scope).
+After the backend creation workflow succeeds:
 
-1. Open Actions → **Bootstrap - migrate environment state to Azure Blob**.
-2. Select GitHub Environment `dev`.
-3. Enter the successful backend creation run ID.
-4. Run the workflow.
+1. Have the Azure administrator grant the Dev identity **Storage Blob Data Contributor** at the Dev Storage Account scope.
+2. Open Actions → **Bootstrap - migrate environment state to Azure Blob**.
+3. Select GitHub Environment `dev`.
+4. Enter the successful backend creation run ID and run the workflow. It downloads that run's local-state artifact and migrates it to the Dev account's `bootstrap` container with key `bootstrap/backend.tfstate`.
+5. After migration succeeds, change `shared_access_key_enabled = true` to `shared_access_key_enabled = false` in `bootstrap/dev.tfvars` and commit that change.
+6. Run **Bootstrap - maintain environment state backend** with `dev` and `plan`; review that Shared Key will be disabled, then run `apply`.
 
-It downloads the local-state artifact from that exact run and migrates it to the Dev account's `bootstrap` container with key `bootstrap/backend.tfstate`.
+The maintenance provider uses Azure AD for Storage data-plane operations when `shared_access_key_enabled = false`. Do not disable Shared Key before Blob RBAC is effective and state migration has succeeded.
 
 If the artifact expires, do not recreate the backend or apply an empty state. Recover the original state securely or use a reviewed state recovery/import procedure.
 
