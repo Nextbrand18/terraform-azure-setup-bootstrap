@@ -1,7 +1,7 @@
 location                      = "uksouth"
 state_resource_group_name     = "rg-tfstate-core-dev"
 state_storage_account_name    = "sttfstdevcore001"
-containers                    = ["bootstrap", "workload"]
+containers                    = ["bootstrap", "workloads"]
 #containers                    = ["bootstrap", "platform", "connectivity", "identity", "app-payments"]
 replication_type              = "LRS"
 shared_access_key_enabled     = false # Initial creation only; disable after Blob RBAC and state migration.
