@@ -25,8 +25,8 @@ variable "containers" {
     error_message = "Container names must be 3-63 lowercase letters, numbers or hyphens, and cannot start or end with a hyphen."
   }
   validation {
-    condition     = contains(var.containers, "bootstrap") && contains(var.containers, "platform")
-    error_message = "The containers set must include bootstrap and platform."
+    condition     = contains(var.containers, "bootstrap") && contains(var.containers, "workloads")
+    error_message = "The containers set must include bootstrap and workloads."
   }
 }
 
